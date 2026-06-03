@@ -1,0 +1,103 @@
+name: Daily AI Digest
+
+on:
+  schedule:
+    - cron: '30 2 * * *'
+  workflow_dispatch:
+
+jobs:
+  digest:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fetch and send AI digest
+        env:
+          BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          python3 - <<'PYEOF'
+          import urllib.request, urllib.parse, json, re
+          from datetime import datetime, timezone
+
+          token = __import__('os').environ['BOT_TOKEN']
+          chat_id = __import__('os').environ['CHAT_ID']
+
+          AI_KEYWORDS = [
+              'ai', 'llm', 'gpt', 'claude', 'gemini', 'openai', 'anthropic',
+              'machine learning', 'neural', 'chatbot', 'automation', 'agent',
+              'generative', 'diffusion', 'transformer', 'copilot', 'mistral',
+              'built with', 'use case', 'solves', 'replaces', 'automates'
+          ]
+
+          def fetch(url):
+              try:
+                  req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
+                  with urllib.request.urlopen(req, timeout=10) as r:
+                      return json.loads(r.read())
+              except:
+                  return None
+
+          def is_ai_story(title):
+              t = title.lower()
+              return any(k in t for k in AI_KEYWORDS)
+
+          stories = []
+
+          # Hacker News - top stories
+          top = fetch('https://hacker-news.firebaseio.com/v0/topstories.json')
+          if top:
+              for sid in top[:60]:
+                  item = fetch(f'https://hacker-news.firebaseio.com/v0/item/{sid}.json')
+                  if item and item.get('title') and is_ai_story(item['title']):
+                      stories.append({
+                          'title': item['title'],
+                          'url': item.get('url', f'https://news.ycombinator.com/item?id={sid}'),
+                          'score': item.get('score', 0),
+                          'source': 'HN'
+                      })
+                  if len(stories) >= 5:
+                      break
+
+          # Reddit r/artificial
+          reddit = fetch('https://www.reddit.com/r/artificial/top.json?limit=15&t=day')
+          if reddit:
+              for post in reddit.get('data', {}).get('children', []):
+                  d = post.get('data', {})
+                  title = d.get('title', '')
+                  if d.get('score', 0) > 50:
+                      url = d.get('url', '')
+                      if not url.startswith('http'):
+                          url = 'https://reddit.com' + d.get('permalink', '')
+                      stories.append({
+                          'title': title,
+                          'url': url,
+                          'score': d.get('score', 0),
+                          'source': 'Reddit'
+                      })
+
+          # Sort by score, take top 7
+          stories.sort(key=lambda x: x['score'], reverse=True)
+          stories = stories[:7]
+
+          today = datetime.now(timezone.utc).strftime('%b %d')
+          msg = f'AI Digest - {today}\n\nTop AI use cases and stories today:\n\n'
+
+          for i, s in enumerate(stories, 1):
+              msg += f"{i}. {s['title']}\n{s['url']}\n\n"
+
+          if not stories:
+              msg = 'AI Digest: Could not fetch stories today. Try again later.'
+
+          data = urllib.parse.urlencode({
+              'chat_id': chat_id,
+              'text': msg,
+              'disable_web_page_preview': 'false'
+          }).encode()
+
+          urllib.request.urlopen(
+              urllib.request.Request(
+                  f'https://api.telegram.org/bot{token}/sendMessage',
+                  data=data
+              )
+          )
+          print('Digest sent!')
+          PYEOF
